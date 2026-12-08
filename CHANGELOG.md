@@ -4,6 +4,8 @@
 
 * Derive `Clone` for `PolyLineError`
   * https://github.com/georust/polyline/pull/54
+* Fix several forms of [quiet failure](https://github.com/georust/polyline/issues/55) when decoding invalid input
+  * https://github.com/georust/polyline/pull/56
 
 ## 0.11.0
 
