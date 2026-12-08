@@ -27,12 +27,17 @@ use errors::PolylineError;
 
 use geo_types::{Coord, LineString};
 use std::char;
-use std::iter::{Enumerate, Peekable};
 
 const MIN_LONGITUDE: f64 = -180.0;
 const MAX_LONGITUDE: f64 = 180.0;
 const MIN_LATITUDE: f64 = -90.0;
 const MAX_LATITUDE: f64 = 90.0;
+
+fn precision_factor(precision: u32) -> Result<i32, PolylineError> {
+    10_i32
+        .checked_pow(precision)
+        .ok_or(PolylineError::UnsupportedPrecision { precision })
+}
 
 fn scale(n: f64, factor: i32) -> i64 {
     let scaled = n * (f64::from(factor));
@@ -58,6 +63,11 @@ fn encode(delta: i64, output: &mut String) -> Result<(), PolylineError> {
 
 /// Encodes a Google Encoded Polyline.
 ///
+/// # Errors
+///
+/// Returns [`PolylineError::UnsupportedPrecision`] if `precision` exceeds 9,
+/// or if a coordinate is out of bounds or cannot be encoded.
+///
 /// # Examples
 ///
 /// ```
@@ -71,8 +81,7 @@ pub fn encode_coordinates<C>(coordinates: C, precision: u32) -> Result<String, P
 where
     C: IntoIterator<Item = Coord<f64>>,
 {
-    let base: i32 = 10;
-    let factor: i32 = base.pow(precision);
+    let factor = precision_factor(precision)?;
 
     let mut output = String::new();
     let mut previous = Coord { x: 0, y: 0 };
@@ -114,7 +123,10 @@ where
 
 /// Decodes a Google Encoded Polyline.
 ///
-/// Returns an error if the polyline is invalid or if the decoded coordinates are out of bounds.
+/// # Errors
+///
+/// Returns [`PolylineError::UnsupportedPrecision`] if `precision` exceeds 9,
+/// if the polyline is malformed, or a decoded coordinate is out of bounds.
 ///
 /// # Examples
 ///
@@ -127,13 +139,14 @@ pub fn decode_polyline(polyline: &str, precision: u32) -> Result<LineString<f64>
     let mut scaled_lat: i64 = 0;
     let mut scaled_lon: i64 = 0;
     let mut coordinates = vec![];
-    let base: i32 = 10;
-    let factor = i64::from(base.pow(precision));
+    let factor = i64::from(precision_factor(precision)?);
+    // The largest delta spans 360 degrees of longitude, doubled by the signed encoding.
+    let max_varint_bits = u64::BITS - (720 * factor as u64).leading_zeros();
 
-    let mut chars = polyline.as_bytes().iter().copied().enumerate().peekable();
+    let mut chars = polyline.bytes().enumerate().peekable();
 
     while let Some((lat_start, _)) = chars.peek().copied() {
-        let latitude_change = decode_next(&mut chars)?;
+        let latitude_change = decode_next(&mut chars, max_varint_bits)?;
         scaled_lat += latitude_change;
         let lat = scaled_lat as f64 / factor as f64;
         if !(MIN_LATITUDE..=MAX_LATITUDE).contains(&lat) {
@@ -146,7 +159,7 @@ pub fn decode_polyline(polyline: &str, precision: u32) -> Result<LineString<f64>
         let Some((lon_start, _)) = chars.peek().copied() else {
             return Err(PolylineError::NoLongError { idx: lat_start });
         };
-        let longitude_change = decode_next(&mut chars)?;
+        let longitude_change = decode_next(&mut chars, max_varint_bits)?;
         scaled_lon += longitude_change;
         let lon = scaled_lon as f64 / factor as f64;
         if !(MIN_LONGITUDE..=MAX_LONGITUDE).contains(&lon) {
@@ -163,28 +176,27 @@ pub fn decode_polyline(polyline: &str, precision: u32) -> Result<LineString<f64>
 }
 
 fn decode_next(
-    chars: &mut Peekable<Enumerate<impl std::iter::Iterator<Item = u8>>>,
+    chars: &mut impl Iterator<Item = (usize, u8)>,
+    max_varint_bits: u32,
 ) -> Result<i64, PolylineError> {
     let mut shift = 0;
     let mut result = 0;
-    for (idx, mut byte) in chars.by_ref() {
-        if byte < 63 || (shift > 64 - 5) {
+    let mut last_idx = 0;
+    for (idx, byte) in chars {
+        if !(b'?'..=b'~').contains(&byte) || shift >= max_varint_bits {
             return Err(PolylineError::DecodeError { idx });
         }
-        byte -= 63;
-        result |= ((byte & 0x1f) as u64) << shift;
-        shift += 5;
+        let byte = byte - b'?';
+        result |= u64::from(byte & 0x1f) << shift;
         if byte < 0x20 {
-            break;
+            let delta = (result >> 1) as i64;
+            return Ok(if result & 1 == 0 { delta } else { !delta });
         }
+        shift += 5;
+        last_idx = idx;
     }
 
-    let coordinate_change = if (result & 1) > 0 {
-        !(result >> 1)
-    } else {
-        result >> 1
-    } as i64;
-    Ok(coordinate_change)
+    Err(PolylineError::DecodeError { idx: last_idx })
 }
 
 #[cfg(test)]
@@ -192,6 +204,7 @@ mod tests {
 
     use super::decode_polyline;
     use super::encode_coordinates;
+    use super::PolylineError;
     use geo_types::LineString;
 
     struct TestCase {
@@ -264,12 +277,18 @@ mod tests {
         let s = "_p~iF~ps|U_u🗑lLnnqC_mqNvxq`@";
         let err = decode_polyline(s, 5).unwrap_err();
         match err {
-            crate::errors::PolylineError::LatitudeCoordError { coord, idx } => {
-                assert_eq!(coord, 2306360.53104);
-                assert_eq!(idx, 10);
-            }
+            crate::errors::PolylineError::DecodeError { idx } => assert_eq!(idx, 12),
             _ => panic!("Got wrong error"),
         }
+    }
+
+    #[test]
+    fn byte_above_polyline_alphabet() {
+        assert_eq!(
+            decode_polyline("?\x7f?", 6),
+            Err(PolylineError::DecodeError { idx: 1 }),
+            "polyline containing a byte above the alphabet should fail to decode"
+        );
     }
 
     #[test]
@@ -277,18 +296,18 @@ mod tests {
         let s = "invalid_polyline_that_should_be_handled_gracefully";
         let err = decode_polyline(s, 5).unwrap_err();
         match err {
-            crate::errors::PolylineError::DecodeError { idx } => assert_eq!(idx, 12),
+            crate::errors::PolylineError::DecodeError { idx } => assert_eq!(idx, 6),
             _ => panic!("Got wrong error"),
         }
     }
 
     #[test]
     fn another_invalid_string() {
-        let s = "ugh_ugh";
+        let s = "_____@?";
         let err = decode_polyline(s, 5).unwrap_err();
         match err {
             crate::errors::PolylineError::LatitudeCoordError { coord, idx } => {
-                assert_eq!(coord, 49775.95019);
+                assert_eq!(coord, 167.77216);
                 assert_eq!(idx, 0);
             }
             _ => panic!("Got wrong error"),
@@ -328,6 +347,50 @@ mod tests {
             polyline
         );
         assert_eq!(decode_polyline(polyline, 6).unwrap(), res);
+    }
+
+    #[test]
+    fn precision9_limits() {
+        let coords: LineString<f64> = vec![[-180.0, -90.0], [180.0, 90.0]].into();
+        let encoded = encode_coordinates(coords.coords().copied(), 9).unwrap();
+        assert_eq!(decode_polyline(&encoded, 9).unwrap(), coords);
+    }
+
+    #[test]
+    fn unsupported_precision() {
+        // Both 10 and u32::MAX are out of the supported range
+        for precision in [10, u32::MAX] {
+            assert_eq!(
+                decode_polyline("??", precision),
+                Err(PolylineError::UnsupportedPrecision { precision })
+            );
+            assert_eq!(
+                encode_coordinates(LineString::from(vec![[0.0, 0.0]]), precision),
+                Err(PolylineError::UnsupportedPrecision { precision })
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_varints() {
+        for encoded in ["?______?", "?______C"] {
+            assert_eq!(
+                decode_polyline(encoded, 6),
+                Err(PolylineError::DecodeError { idx: 7 }),
+                "polyline containing an oversized varint should fail to decode: {encoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unterminated_varints() {
+        for (encoded, idx) in [("_p~iF~ps|", 8), ("?_", 1), ("_", 0)] {
+            assert_eq!(
+                decode_polyline(encoded, 5),
+                Err(PolylineError::DecodeError { idx }),
+                "unterminated polyline should fail to decode: {encoded:?}"
+            );
+        }
     }
 
     #[test]
