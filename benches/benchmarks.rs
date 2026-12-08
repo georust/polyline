@@ -21,7 +21,10 @@ fn build_coords() -> Vec<Coord> {
         .collect()
 }
 
-fn build_flexpolyline(coords: &[Coord], precision: flexpolyline::Precision) -> flexpolyline::Polyline {
+fn build_flexpolyline(
+    coords: &[Coord],
+    precision: flexpolyline::Precision,
+) -> flexpolyline::Polyline {
     let coords = coords.iter().map(|c| (c.x, c.y));
     flexpolyline::Polyline::Data2d {
         coordinates: coords.collect(),
@@ -47,12 +50,15 @@ fn bench_encode(c: &mut Criterion) {
     // This is just to compare us to another popular library. The format isn't identical so we
     // don't expet performance to be identical, but it's some kind of touchstone.
     // At time of commit, flexpolyline was ~20% slower at encoding than this crate.
-    c.bench_function("encode 10_000 coordinates at precision 1e-5 (flexpolyline)", |b| {
-        let pl = build_flexpolyline(&coords, flexpolyline::Precision::Digits5);
-        b.iter(|| {
-            black_box(pl.encode().unwrap());
-        })
-    });
+    c.bench_function(
+        "encode 10_000 coordinates at precision 1e-5 (flexpolyline)",
+        |b| {
+            let pl = build_flexpolyline(&coords, flexpolyline::Precision::Digits5);
+            b.iter(|| {
+                black_box(pl.encode().unwrap());
+            })
+        },
+    );
 }
 
 #[allow(unused_must_use)]
@@ -75,12 +81,17 @@ fn bench_decode(c: &mut Criterion) {
     // This is just to compare us to another popular library. The format isn't identical so we
     // don't expet performance to be identical, but it's some kind of touchstone.
     // At time of commit, flexpolyline was ~12% slower at decoding than this crate.
-    c.bench_function("decode 10_000 coordinates at precision 1e-5 (flexpolyline)", |b| {
-        let encoded = build_flexpolyline(&coords, flexpolyline::Precision::Digits5).encode().unwrap();
-        b.iter(|| {
-            black_box(flexpolyline::Polyline::decode(&encoded).unwrap());
-        })
-    });
+    c.bench_function(
+        "decode 10_000 coordinates at precision 1e-5 (flexpolyline)",
+        |b| {
+            let encoded = build_flexpolyline(&coords, flexpolyline::Precision::Digits5)
+                .encode()
+                .unwrap();
+            b.iter(|| {
+                black_box(flexpolyline::Polyline::decode(&encoded).unwrap());
+            })
+        },
+    );
 }
 
 criterion_group!(benches, bench_encode, bench_decode,);

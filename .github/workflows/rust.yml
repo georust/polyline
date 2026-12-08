@@ -4,16 +4,69 @@ on:
   push:
     branches:
       - main
-      - staging
-      - trying
   pull_request:
   merge_group:
 
 jobs:
-  build_and_test:
+  # The `ci result` jobs do not test anything. They aggregate the status of the
+  # other jobs, so that branch protection and the merge queue need only one
+  # required check.
+  #
+  # ADD EACH NEW JOB TO THE `needs` SECTION OF BOTH `ci result` JOBS.
+  ci-success:
+    name: ci result
     runs-on: ubuntu-latest
+    needs:
+      - lint
+      - test
+    if: success()
     steps:
-      - uses: actions/checkout@v4
-      - run: cargo install cargo-all-features
-      - run: cargo build-all-features --verbose
-      - run: cargo test-all-features --verbose
+      - name: Mark the job as a success
+        run: exit 0
+  ci-failure:
+    name: ci result
+    runs-on: ubuntu-latest
+    needs:
+      - lint
+      - test
+    if: failure()
+    steps:
+      - name: Mark the job as a failure
+        run: exit 1
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -Dwarnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first entry must match `rust-version` in Cargo.toml (MSRV).
+        rust_version: ["1.90", "stable"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust_version }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --all-targets
+      - run: cargo test --doc

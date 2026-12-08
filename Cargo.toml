@@ -8,6 +8,7 @@ readme = "README.md"
 keywords = ["polyline", "geo", "gis"]
 license = "MIT/Apache-2.0"
 edition = "2021"
+rust-version = "1.90"
 categories = ["science::geo"]
 
 [dependencies]
