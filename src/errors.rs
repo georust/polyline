@@ -5,6 +5,10 @@ use geo_types::Coord;
 #[derive(Debug, PartialEq, Clone)]
 #[non_exhaustive]
 pub enum PolylineError {
+    UnsupportedPrecision {
+        /// The requested precision exceeds the supported range of 0 through 9.
+        precision: u32,
+    },
     LongitudeCoordError {
         /// The coordinate value that caused the error due to being outside the range `-180.0..180.0`
         coord: f64,
@@ -37,6 +41,9 @@ impl std::error::Error for PolylineError {}
 impl std::fmt::Display for PolylineError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
+            PolylineError::UnsupportedPrecision { precision } => {
+                write!(f, "precision {precision} exceeds the maximum of 9")
+            }
             PolylineError::LongitudeCoordError { coord, idx } => {
                 write!(f, "longitude out of bounds: {} at position {}", coord, idx)
             }
