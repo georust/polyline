@@ -4,6 +4,8 @@
 
 * Derive `Clone` for `PolyLineError`
   * https://github.com/georust/polyline/pull/54
+* Declare a minimum supported Rust version (MSRV) of 1.90, to match `geo`
+  * https://github.com/georust/polyline/pull/57
 
 ## 0.11.0
 
